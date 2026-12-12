@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -16,6 +17,9 @@ import {
   MAX_ACTIVE_LOANS,
 } from './loan-rules';
 
+// How many times to try a borrow that clashed with another one.
+const MAX_ATTEMPTS = 5;
+
 // Every loan is sent with a short version of its book and user.
 const loanInclude = {
   book: { select: { id: true, title: true, author: true } },
@@ -23,6 +27,16 @@ const loanInclude = {
 } as const;
 
 type LoanRow = Prisma.LoanGetPayload<{ include: typeof loanInclude }>;
+
+// PostgreSQL error 40001: a Serializable transaction clashed with another
+// one and was cancelled. Prisma reports it as P2034 or as the driver error.
+function isWriteConflict(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    return error.code === 'P2034';
+  }
+  const cause = (error as { cause?: { originalCode?: string } }).cause;
+  return cause?.originalCode === '40001';
+}
 
 function toLoan(row: LoanRow) {
   return {
@@ -109,10 +123,31 @@ export class LoansService {
       throw new ForbiddenException('Only members can borrow books.');
     }
 
-    // All checks and the insert run in one transaction (SPEC LOAN-3).
-    // Serializable: if two members take the last copy at the same time,
-    // one of the two transactions fails instead of both succeeding.
-    const row = await this.prisma.$transaction(
+    // Serializable transactions can fail when two members borrow at the
+    // same moment. Then we simply try again: the second try sees the new
+    // loan and answers with the normal rule message (for example BR-4).
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      try {
+        const row = await this.borrow(member.id, bookId);
+        return toLoan(row);
+      } catch (error) {
+        if (!isWriteConflict(error)) {
+          throw error;
+        }
+        // wait a short random time so the retries do not clash again
+        await new Promise((resolve) => setTimeout(resolve, Math.random() * 50));
+      }
+    }
+    throw new ConflictException(
+      'Many members are borrowing this book right now. Please try again.',
+    );
+  }
+
+  // One try at borrowing: all checks and the insert in one transaction.
+  private borrow(memberId: number, bookId: number) {
+    // Serializable (SPEC LOAN-3): if two members take the last copy at the
+    // same time, one of the two transactions fails instead of both succeeding.
+    return this.prisma.$transaction(
       async (tx) => {
         const book = await tx.book.findUnique({ where: { id: bookId } });
         if (!book) {
@@ -121,7 +156,7 @@ export class LoansService {
 
         const now = new Date();
         const activeLoans = await tx.loan.findMany({
-          where: { userId: member.id, returnedAt: null },
+          where: { userId: memberId, returnedAt: null },
         });
 
         // BR-1
@@ -152,7 +187,7 @@ export class LoansService {
 
         return tx.loan.create({
           data: {
-            userId: member.id,
+            userId: memberId,
             bookId,
             borrowedAt: now,
             dueDate: dueDateFrom(now),
@@ -162,7 +197,6 @@ export class LoansService {
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
-    return toLoan(row);
   }
 
   async returnLoan(id: number, currentUserId?: number) {
