@@ -14,6 +14,7 @@ describe('Library API (e2e)', () => {
   let prisma: PrismaService;
   let memberId: number;
   const bookIds: number[] = [];
+  const racerIds: number[] = [];
   const stamp = Date.now().toString().slice(-10);
 
   beforeAll(async () => {
@@ -39,8 +40,9 @@ describe('Library API (e2e)', () => {
   });
 
   afterAll(async () => {
-    await prisma.loan.deleteMany({ where: { userId: memberId } });
-    await prisma.user.delete({ where: { id: memberId } });
+    const ids = [memberId, ...racerIds];
+    await prisma.loan.deleteMany({ where: { userId: { in: ids } } });
+    await prisma.user.deleteMany({ where: { id: { in: ids } } });
     await prisma.book.deleteMany({ where: { id: { in: bookIds } } });
     await app.close();
   });
@@ -96,5 +98,42 @@ describe('Library API (e2e)', () => {
     await request(app.getHttpServer())
       .delete(`/books/${bookIds[0]}`)
       .expect(400);
+  });
+
+  it('POST /loans: 6 members at once for the last copy, only 1 gets it (BR-4)', async () => {
+    const book = await request(app.getHttpServer())
+      .post('/books')
+      .send({
+        title: 'E2E Last Copy',
+        author: 'Tester',
+        isbn: `9${stamp}`.slice(-10),
+        genre: 'OTHER',
+        totalCopies: 1,
+      })
+      .expect(201);
+    bookIds.push(book.body.id);
+
+    for (let i = 0; i < 6; i++) {
+      const res = await request(app.getHttpServer())
+        .post('/auth/register')
+        .send({
+          name: `E2E Racer ${i}`,
+          email: `e2e-race-${i}-${stamp}@test.test`,
+          password: 'password123',
+        })
+        .expect(201);
+      racerIds.push(res.body.id);
+    }
+
+    const results = await Promise.all(
+      racerIds.map((id) =>
+        request(app.getHttpServer())
+          .post('/loans')
+          .set('X-User-Id', String(id))
+          .send({ bookId: book.body.id }),
+      ),
+    );
+    const statuses = results.map((res) => res.status).sort();
+    expect(statuses).toEqual([201, 400, 400, 400, 400, 400]);
   });
 });
