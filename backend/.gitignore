@@ -1,0 +1,9 @@
+node_modules
+dist
+coverage
+.env
+*.log
+.DS_Store
+/src/generated
+.agents
+skills-lock.json
