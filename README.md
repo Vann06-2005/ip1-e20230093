@@ -4,7 +4,7 @@ A web app for a small library: members search the catalogue, borrow and return b
 
 ## How to run
 
-The frontend (M1) runs against a mock API: json-server reads and saves `frontend/db.json`. From M2 it is replaced by the NestJS API.
+The backend (M2) is a NestJS API with PostgreSQL: see [backend/README.md](backend/README.md) to run it. The frontend (M1) still runs against a mock API (json-server reads and saves `frontend/db.json`); it switches to the real API in M3.
 
 Requires Node 24 LTS.
 
