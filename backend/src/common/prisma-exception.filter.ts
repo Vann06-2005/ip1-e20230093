@@ -35,7 +35,7 @@ export class PrismaExceptionFilter implements ExceptionFilter {
       });
       return;
     }
-    this.logger.error(exception.message);
+    this.logger.error(`${exception.code}: ${exception.message}`);
     response.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
       statusCode: 500,
       message: 'Internal server error',
